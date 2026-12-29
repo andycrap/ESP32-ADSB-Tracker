@@ -32,6 +32,7 @@ String uiLayer = "dark";
 double uiZoom = 9.0;
 int uiOpacity = 40;
 String uiFilter = "all";
+bool uiAirports = true;
 
 String jsonEscape(const String& s) {
   String out;
@@ -165,8 +166,9 @@ void loadObserverConfig() {
   uiZoom = prefs.getDouble("zoom", 9.0);
   uiOpacity = prefs.getInt("opac", 40);
   uiFilter = prefs.getString("filt", "all");
+  uiAirports = prefs.getBool("apts", true);
   prefs.end();
-  if (obsRadiusNm < 10) obsRadiusNm = 10;
+  if (obsRadiusNm < 2) obsRadiusNm = 2;
   if (obsRadiusNm > 250) obsRadiusNm = 250;
   if (uiZoom < 4.0) uiZoom = 4.0;
   if (uiZoom > 15.0) uiZoom = 15.0;
@@ -185,6 +187,7 @@ void saveObserverConfig() {
   prefs.putDouble("zoom", uiZoom);
   prefs.putInt("opac", uiOpacity);
   prefs.putString("filt", uiFilter);
+  prefs.putBool("apts", uiAirports);
   prefs.end();
 }
 
@@ -232,7 +235,9 @@ void setupWebServer() {
     j += String(uiOpacity);
     j += ",\"filter\":\"";
     j += jsonEscape(uiFilter);
-    j += "\",\"heap\":";
+    j += "\",\"airports\":";
+    j += (uiAirports ? "true" : "false");
+    j += ",\"heap\":";
     j += String(ESP.getFreeHeap());
     j += ",\"uptime\":";
     j += String(millis() / 1000);
@@ -246,7 +251,7 @@ void setupWebServer() {
     if (server.hasArg("lon")) obsLon = server.arg("lon").toDouble();
     if (server.hasArg("radius")) {
       obsRadiusNm = server.arg("radius").toInt();
-      if (obsRadiusNm < 10) obsRadiusNm = 10;
+      if (obsRadiusNm < 2) obsRadiusNm = 2;
       if (obsRadiusNm > 250) obsRadiusNm = 250;
     }
     if (server.hasArg("name")) {
@@ -267,6 +272,7 @@ void setupWebServer() {
       if (uiOpacity > 100) uiOpacity = 100;
     }
     if (server.hasArg("filter")) uiFilter = sanitizeToken(server.arg("filter"), 16);
+    if (server.hasArg("airports")) uiAirports = (server.arg("airports") == "1" || server.arg("airports") == "true");
     saveObserverConfig();
     server.send(200, "application/json", "{\"ok\":true}");
   });

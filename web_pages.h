@@ -193,6 +193,7 @@ const char ADSB_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
       <button class="btn" id="btnLayerGhyb">Google Hybrid</button>
       <button class="btn" id="btnLayerSat">Satellite</button>
     </span>
+    <button class="btn active" id="btnAirports" title="Toggle Airport & Runway ILS Overlays">Airports</button>
     <span class="opacity-wrap" id="radarOpacityWrap" title="Radar Map Overlay Transparency">
       <span>Map</span>
       <input type="range" id="radarOpacitySlider" min="0" max="100" value="40" />
@@ -325,9 +326,111 @@ let radarLat = 51.4700, radarLon = -0.4543;
 let useCameraEase = false;
 let radarMapOpacity = Number(localStorage.getItem('adsb_radar_opacity') ?? 40) / 100;
 let typeFilter = 'all';
+let showAirports = true;
 let autoExpandActive = false;
 let pickingHomeOnMap = false;
 let sweepAngle = 0;
+
+const RADAR_STEPS = [2, 3, 5, 8, 12, 15, 25, 40, 60, 80, 120, 160, 200, 250];
+const AIRPORTS = [
+  ['BHX','Birmingham',52.4539,-1.7480,150],
+  ['CVT','Coventry',52.3697,-1.4797,50],
+  ['EMA','East Midlands',52.8311,-1.3281,90],
+  ['MAN','Manchester',53.3537,-2.2750,53],
+  ['LPL','Liverpool',53.3336,-2.8497,90],
+  ['LHR','Heathrow',51.4700,-0.4543,90],
+  ['LGW','Gatwick',51.1537,-0.1821,79],
+  ['STN','Stansted',51.8850,0.2350,42],
+  ['LTN','Luton',51.8747,-0.3683,75],
+  ['LCY','London City',51.5053,0.0553,93],
+  ['SEN','Southend',51.5714,0.6956,54],
+  ['BRS','Bristol',51.3827,-2.7191,90],
+  ['CWL','Cardiff',51.3967,-3.3433,118],
+  ['SOU','Southampton',50.9503,-1.3568,20],
+  ['BOH','Bournemouth',50.7800,-1.8425,77],
+  ['EXT','Exeter',50.7344,-3.4139,80],
+  ['LBA','Leeds Bradford',53.8659,-1.6606,141],
+  ['NCL','Newcastle',55.0375,-1.6917,67],
+  ['MME','Teesside',54.5092,-1.4294,48],
+  ['HUY','Humberside',53.5744,-0.3508,21],
+  ['NWI','Norwich',52.6758,1.2828,90],
+  ['EDI','Edinburgh',55.9500,-3.3725,61],
+  ['GLA','Glasgow',55.8719,-4.4331,49],
+  ['ABZ','Aberdeen',57.2019,-2.1978,162],
+  ['INV','Inverness',57.5425,-4.0475,51],
+  ['BFS','Belfast Intl',54.6575,-6.2158,69],
+  ['BHD','Belfast City',54.6181,-5.8725,37],
+  ['DUB','Dublin',53.4213,-6.2701,98],
+  ['ORK','Cork',51.8413,-8.4911,163],
+  ['SNN','Shannon',52.7020,-8.9248,59],
+  ['OXF','Oxford',51.8369,-1.3200,11],
+  ['GLO','Gloucester',51.8942,-2.1672,90],
+  ['FAB','Farnborough',51.2758,-0.7763,62],
+  ['BZZ','RAF Brize Norton',51.7500,-1.5836,75],
+  ['LKZ','RAF Lakenheath',52.4093,0.5610,57],
+  ['MHZ','RAF Mildenhall',52.3619,0.4864,106],
+  ['QCY','RAF Coningsby',53.0930,-0.1660,71],
+  ['WTN','RAF Waddington',53.1662,-0.5238,22],
+  ['AMS','Amsterdam',52.3086,4.7639,183],
+  ['CDG','Paris CDG',49.0097,2.5479,86],
+  ['BRU','Brussels',50.9014,4.4844,68],
+  ['FRA','Frankfurt',50.0379,8.5622,68],
+  ['BSL','Basel',47.5900,7.5292,155]
+];
+
+function drawAirportsOverlay(projectFn, nmToPx, showIls) {
+  if (!showAirports) return;
+  const rwyHalfNm = 0.95;
+  const ilsNm = 6.0;
+  for (const [code, name, lat, lon, hdg] of AIRPORTS) {
+    const c = projectFn(lat, lon);
+    if (!c || c.x < -60 || c.x > canvas.width + 60 || c.y < -60 || c.y > canvas.height + 60) continue;
+
+    const rad = (hdg - 90) * DEG;
+    const dx = Math.cos(rad), dy = Math.sin(rad);
+    const rwyLen = Math.max(9, rwyHalfNm * nmToPx);
+
+    // Extended dashed ILS localizer centerlines (when zoomed in enough)
+    if (showIls && nmToPx >= 4.5) {
+      const ilsLen = Math.max(rwyLen + 12, ilsNm * nmToPx);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(0, 255, 204, 0.34)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.moveTo(c.x - dx * ilsLen, c.y - dy * ilsLen);
+      ctx.lineTo(c.x + dx * ilsLen, c.y + dy * ilsLen);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Physical runway strip (teal glow + crisp white core)
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(0, 255, 204, 0.85)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(c.x - dx * rwyLen, c.y - dy * rwyLen);
+    ctx.lineTo(c.x + dx * rwyLen, c.y + dy * rwyLen);
+    ctx.stroke();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // High-contrast airport code badge
+    ctx.font = 'bold 10px ui-monospace, Consolas, monospace';
+    const tw = ctx.measureText(code).width;
+    const bx = c.x - tw / 2 - 4, by = c.y - 20;
+    ctx.fillStyle = 'rgba(6, 12, 20, 0.86)';
+    ctx.fillRect(bx, by, tw + 8, 14);
+    ctx.strokeStyle = 'rgba(0, 255, 204, 0.8)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx, by, tw + 8, 14);
+    ctx.fillStyle = '#5eead4';
+    ctx.fillText(code, bx + 4, by + 10.5);
+    ctx.restore();
+  }
+}
 
 let aircraftMap = new Map(); // icao -> aircraft obj
 let metaCache = new Map();   // icao -> { aircraft, route }
@@ -698,6 +801,10 @@ function renderMap() {
   ctx.beginPath(); ctx.arc(homePt.x, homePt.y, 5, 0, Math.PI * 2); ctx.fill();
   ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
 
+  // 2b. Switchable Airport, Runway & ILS Localizer Overlay
+  const mapNmToPx = Math.abs(latLonToScreen(mapLat, mapLon).y - latLonToScreen(mapLat + 1 / 60.0, mapLon).y);
+  drawAirportsOverlay((la, lo) => latLonToScreen(la, lo), mapNmToPx, mapZoom >= 8.5);
+
   // 3. Selected Aircraft Route (Origin -> Aircraft -> Destination) & Full Breadcrumb Trail
   if (selectedIcao && aircraftMap.has(selectedIcao)) {
     const selAc = aircraftMap.get(selectedIcao);
@@ -872,13 +979,15 @@ function renderRadar() {
   ctx.strokeStyle = 'rgba(56,189,248,0.6)'; ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.arc(cx, cy, maxR, 0, Math.PI * 2); ctx.stroke();
 
-  // Range Rings
+  // Range Rings (supports crisp decimal NM when zoomed in < 10 NM)
   [0.25, 0.5, 0.75, 1.0].forEach(f => {
     const r = maxR * f;
     ctx.strokeStyle = 'rgba(56,189,248,0.18)'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
     ctx.fillStyle = 'rgba(148,184,218,0.75)'; ctx.font = '10px ui-monospace, Consolas, monospace';
-    ctx.fillText(`${Math.round(cfg.radius * f)} NM`, cx + 5, cy - r + 13);
+    const val = cfg.radius * f;
+    const lbl = val < 10 ? `${val.toFixed(1)} NM` : `${Math.round(val)} NM`;
+    ctx.fillText(lbl, cx + 5, cy - r + 13);
   });
 
   // Compass ticks & crosshairs
@@ -922,6 +1031,18 @@ function renderRadar() {
     const b = (bearingDeg(radarLat, radarLon, lat, lon) - 90) * DEG;
     const r = (d / cfg.radius) * maxR;
     return { x: cx + Math.cos(b) * r, y: cy + Math.sin(b) * r, d };
+  }
+
+  // Switchable Airport, Runway & ILS Localizer Overlay inside the Radar Disc
+  if (showAirports) {
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, maxR - 1, 0, Math.PI * 2); ctx.clip();
+    drawAirportsOverlay(
+      (la, lo) => { const p = polarProject(la, lo); return p.d <= cfg.radius * 1.15 ? p : null; },
+      maxR / cfg.radius,
+      cfg.radius <= 60
+    );
+    ctx.restore();
   }
 
   // Selected Aircraft Breadcrumb Trail on Radar Scope
@@ -1015,7 +1136,7 @@ function saveUiSettings(immediate = false) {
   try {
     localStorage.setItem('adsb_ui_settings', JSON.stringify({
       view: viewMode, layer: mapLayer, zoom: Number(targetMapZoom.toFixed(2)),
-      opacity: opPct, filter: typeFilter, radius: cfg.radius
+      opacity: opPct, filter: typeFilter, radius: cfg.radius, airports: showAirports
     }));
     localStorage.setItem('adsb_radar_opacity', String(opPct));
   } catch (e) {}
@@ -1024,7 +1145,8 @@ function saveUiSettings(immediate = false) {
     const body = new URLSearchParams({
       name: cfg.name, lat: cfg.lat.toFixed(5), lon: cfg.lon.toFixed(5),
       radius: cfg.radius, view: viewMode, layer: mapLayer,
-      zoom: targetMapZoom.toFixed(2), opacity: opPct, filter: typeFilter
+      zoom: targetMapZoom.toFixed(2), opacity: opPct, filter: typeFilter,
+      airports: showAirports ? '1' : '0'
     });
     fetch('/api/config', { method: 'POST', body }).catch(() => {});
   };
@@ -1047,6 +1169,10 @@ function applyUiSettings(s) {
     typeFilter = s.filter;
     document.getElementById('typeFilter').value = s.filter;
   }
+  if (typeof s.airports === 'boolean') {
+    showAirports = s.airports;
+    document.getElementById('btnAirports').classList.toggle('active', showAirports);
+  }
   if (s.view === 'radar') setViewMode('radar', false);
   else if (s.view === 'map') setViewMode('map', false);
 }
@@ -1067,7 +1193,7 @@ async function loadConfig() {
     mapLat = cfg.lat; mapLon = cfg.lon;
     targetMapLat = cfg.lat; targetMapLon = cfg.lon;
     radarLat = cfg.lat; radarLon = cfg.lon;
-    applyUiSettings({ view: d.view, layer: d.layer, zoom: d.zoom, opacity: d.opacity, filter: d.filter });
+    applyUiSettings({ view: d.view, layer: d.layer, zoom: d.zoom, opacity: d.opacity, filter: d.filter, airports: d.airports });
   } catch (e) {}
 }
 
@@ -1439,6 +1565,16 @@ window.addEventListener('pointerup', e => {
     if (best) selectAircraft(best.hex, false);
   }
 });
+function stepRadarRadius(dir) {
+  let idx = RADAR_STEPS.findIndex(v => v >= cfg.radius);
+  if (idx < 0) idx = RADAR_STEPS.length - 1;
+  if (dir < 0) idx = Math.max(0, idx - 1);
+  else idx = Math.min(RADAR_STEPS.length - 1, idx + 1);
+  cfg.radius = RADAR_STEPS[idx];
+  saveUiSettings();
+  scheduleNextPoll(550);
+}
+
 canvas.addEventListener('wheel', e => {
   e.preventDefault();
   if (viewMode === 'map') {
@@ -1446,23 +1582,22 @@ canvas.addEventListener('wheel', e => {
     saveUiSettings();
     scheduleNextPoll(800);
   } else {
-    cfg.radius = Math.max(15, Math.min(250, cfg.radius + (e.deltaY < 0 ? -15 : 15)));
-    saveUiSettings();
-    scheduleNextPoll(700);
+    stepRadarRadius(e.deltaY < 0 ? -1 : 1);
   }
 }, { passive: false });
 
 document.getElementById('btnZoomIn').onclick = () => {
-  if (viewMode === 'map') targetMapZoom = Math.min(15, targetMapZoom + 1);
-  else cfg.radius = Math.max(15, cfg.radius - 20);
-  saveUiSettings();
-  scheduleNextPoll(600);
+  if (viewMode === 'map') { targetMapZoom = Math.min(15, targetMapZoom + 1); saveUiSettings(); scheduleNextPoll(600); }
+  else stepRadarRadius(-1);
 };
 document.getElementById('btnZoomOut').onclick = () => {
-  if (viewMode === 'map') targetMapZoom = Math.max(4, targetMapZoom - 1);
-  else cfg.radius = Math.min(250, cfg.radius + 20);
-  saveUiSettings();
-  scheduleNextPoll(600);
+  if (viewMode === 'map') { targetMapZoom = Math.max(4, targetMapZoom - 1); saveUiSettings(); scheduleNextPoll(600); }
+  else stepRadarRadius(1);
+};
+document.getElementById('btnAirports').onclick = (e) => {
+  showAirports = !showAirports;
+  e.target.classList.toggle('active', showAirports);
+  saveUiSettings(true);
 };
 document.getElementById('btnCenterHome').onclick = () => {
   followSelected = false;
