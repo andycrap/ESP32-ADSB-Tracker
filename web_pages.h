@@ -1045,15 +1045,59 @@ function renderRadar() {
     ctx.restore();
   }
 
-  // Selected Aircraft Breadcrumb Trail on Radar Scope
+  // Selected Aircraft Route (Origin -> Aircraft -> Destination) & Breadcrumb Trail on Radar Scope
   const nowMs = Date.now();
   if (selectedIcao && aircraftMap.has(selectedIcao)) {
     const selAc = aircraftMap.get(selectedIcao);
     const selVp = getVisualPos(selAc, nowMs);
+    const bestRt = getBestRoute(metaCache.get(selectedIcao));
     const trail = getCombinedTrail(selectedIcao);
     const drawPts = trail.length > 0 ? trail.concat([[selVp.lat, selVp.lon, selAc.alt === 'ground' ? 0 : selAc.alt]]) : [];
     ctx.save();
-    ctx.beginPath(); ctx.arc(cx, cy, maxR, 0, Math.PI * 2); ctx.clip();
+    ctx.beginPath(); ctx.arc(cx, cy, maxR - 1, 0, Math.PI * 2); ctx.clip();
+
+    if (bestRt && bestRt.origin.lat != null && bestRt.destination.lat != null) {
+      // Completed leg (Origin -> Aircraft) as subtle solid green arc
+      const doneArc = greatCirclePoints(bestRt.origin.lat, bestRt.origin.lon, selVp.lat, selVp.lon, 36);
+      ctx.strokeStyle = 'rgba(52,211,153,0.45)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      doneArc.forEach((pt, idx) => {
+        const s = polarProject(pt[0], pt[1]);
+        if (idx === 0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y);
+      });
+      ctx.stroke();
+
+      // Remaining leg (Aircraft -> Destination) as dashed sky-blue projected line
+      const remArc = greatCirclePoints(selVp.lat, selVp.lon, bestRt.destination.lat, bestRt.destination.lon, 44);
+      ctx.strokeStyle = 'rgba(56,189,248,0.72)';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath();
+      remArc.forEach((pt, idx) => {
+        const s = polarProject(pt[0], pt[1]);
+        if (idx === 0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y);
+      });
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Origin & Destination Pins if within radar circle
+      const op = polarProject(bestRt.origin.lat, bestRt.origin.lon);
+      if (op.d <= cfg.radius) {
+        ctx.fillStyle = '#34d399';
+        ctx.beginPath(); ctx.arc(op.x, op.y, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.font = 'bold 10px ui-monospace, Consolas, monospace';
+        ctx.fillText(bestRt.origin.code || 'DEP', op.x + 8, op.y + 3);
+      }
+      const dp = polarProject(bestRt.destination.lat, bestRt.destination.lon);
+      if (dp.d <= cfg.radius) {
+        ctx.fillStyle = '#fbbf24';
+        ctx.beginPath(); ctx.arc(dp.x, dp.y, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.font = 'bold 10px ui-monospace, Consolas, monospace';
+        ctx.fillText(bestRt.destination.code || 'ARR', dp.x + 8, dp.y + 3);
+      }
+    }
+
     if (drawPts.length >= 2) {
       for (let i = 1; i < drawPts.length; i++) {
         const p1 = polarProject(drawPts[i-1][0], drawPts[i-1][1]);
