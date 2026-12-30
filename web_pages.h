@@ -211,6 +211,7 @@ const char ADSB_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
     <input class="search-input" id="searchBox" type="text" placeholder="Search callsign, flight, reg..." />
     <button class="btn" id="btnSettings">&#9881; Location</button>
     <a class="btn" href="/setup">Wi-Fi</a>
+    <button class="btn" id="btnAbout">About</button>
   </div>
 </header>
 
@@ -308,6 +309,32 @@ const char ADSB_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
     <div style="display:flex;gap:8px;">
       <button class="btn active" id="btnSaveCfg" style="flex:1;justify-content:center;">Save Home</button>
       <button class="btn" id="btnCancelCfg">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- About Modal -->
+<div class="modal-bg" id="aboutModal">
+  <div class="modal" style="max-width:430px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <h2>About ESP32 ADS-B Tracker</h2>
+      <span class="meta-pill" id="aboutVer">v1.2.0</span>
+    </div>
+    <p style="font-size:0.82rem;color:var(--muted);line-height:1.5;">
+      Self-contained ESP32 ADS-B aircraft tracker featuring a live interactive Map View, 60 FPS Polar ATC Radar View with circular map overlay, airport &amp; ILS runway overlays, commercial flight IDs, live Origin &rarr; Destination routes, HD photos, and full flight breadcrumb trails.
+    </p>
+    <div class="telem-grid" style="grid-template-columns:repeat(2,1fr);">
+      <div class="t-cell"><div class="t-lbl">Hardware</div><div class="t-val" id="aboutChip">ESP32</div></div>
+      <div class="t-cell"><div class="t-lbl">Wi-Fi / RSSI</div><div class="t-val" id="aboutWifi">--</div></div>
+      <div class="t-cell"><div class="t-lbl">Free / Min Heap</div><div class="t-val" id="aboutHeap">--</div></div>
+      <div class="t-cell"><div class="t-lbl">Uptime</div><div class="t-val" id="aboutUptime">--</div></div>
+    </div>
+    <p style="font-size:0.74rem;color:var(--muted);line-height:1.45;">
+      <b>Live Feeds:</b> adsb.lol, airplanes.live, adsb.fi, hexdb.io, adsbdb.com, OpenSky Network &amp; Planespotters.net.
+    </p>
+    <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <span style="font-size:0.78rem;color:var(--text);font-weight:600;">Copyright &copy; 2026 A N Newman</span>
+      <button class="btn active" id="btnCloseAbout">Close</button>
     </div>
   </div>
 </div>
@@ -849,7 +876,7 @@ function renderMap() {
       for (let i = 1; i < drawPts.length; i++) {
         const p1 = latLonToScreen(drawPts[i-1][0], drawPts[i-1][1]);
         const p2 = latLonToScreen(drawPts[i][0], drawPts[i][1]);
-        ctx.strokeStyle = altColor(drawPts[i][2], selAc.squawk);
+        ctx.strokeStyle = altColor(drawPts[i][2], selAc.sqk);
         ctx.lineWidth = 3;
         ctx.beginPath();
         ctx.moveTo(p1.x, p1.y);
@@ -860,7 +887,7 @@ function renderMap() {
       const step = Math.max(1, Math.floor(drawPts.length / 40));
       for (let i = 0; i < drawPts.length - 1; i += step) {
         const p = latLonToScreen(drawPts[i][0], drawPts[i][1]);
-        ctx.fillStyle = altColor(drawPts[i][2], selAc.squawk);
+        ctx.fillStyle = altColor(drawPts[i][2], selAc.sqk);
         ctx.beginPath(); ctx.arc(p.x, p.y, 2.5, 0, Math.PI * 2); ctx.fill();
       }
     }
@@ -895,7 +922,7 @@ function renderMap() {
 
   for (let idx = 0; idx < visibleList.length; idx++) {
     const { ac, p, isSel, isEmg } = visibleList[idx];
-    const col = altColor(ac.alt, ac.squawk);
+    const col = altColor(ac.alt, ac.sqk);
     drawPlaneIcon(p.x, p.y, ac.track, col, isSel, ac.isHeli);
     if (isSel || isEmg || idx < maxLabels) {
       drawAircraftTag(p.x, p.y, ac, col, isSel);
@@ -1102,7 +1129,7 @@ function renderRadar() {
       for (let i = 1; i < drawPts.length; i++) {
         const p1 = polarProject(drawPts[i-1][0], drawPts[i-1][1]);
         const p2 = polarProject(drawPts[i][0], drawPts[i][1]);
-        ctx.strokeStyle = altColor(drawPts[i][2], selAc.squawk);
+        ctx.strokeStyle = altColor(drawPts[i][2], selAc.sqk);
         ctx.lineWidth = 2.4;
         ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
       }
@@ -1118,7 +1145,7 @@ function renderRadar() {
     const p = polarProject(vp.lat, vp.lon);
     if (p.d > cfg.radius * 1.05) continue;
     const isSel = ac.hex === selectedIcao;
-    const col = altColor(ac.alt, ac.squawk);
+    const col = altColor(ac.alt, ac.sqk);
     drawPlaneIcon(p.x, p.y, ac.track, col, isSel, ac.isHeli);
     drawAircraftTag(p.x, p.y, ac, col, isSel);
     screenTargets.push({ x: p.x, y: p.y, hex: ac.hex });
@@ -1137,40 +1164,42 @@ function getCombinedTrail(hex) {
   return hist.concat(live);
 }
 
-// ---- Animation Loop ----
+// ---- Animation Loop (skips rendering while browser tab is hidden to save CPU) ----
 function animate() {
-  const nowMs = Date.now();
-  sweepAngle = (sweepAngle + 0.036) % (Math.PI * 2);
+  if (!document.hidden) {
+    const nowMs = Date.now();
+    sweepAngle = (sweepAngle + 0.036) % (Math.PI * 2);
 
-  // Always ease zoom (works both while following and while free-panning!)
-  if (Math.abs(targetMapZoom - mapZoom) > 0.002) {
-    mapZoom += (targetMapZoom - mapZoom) * 0.24;
-  } else {
-    mapZoom = targetMapZoom;
-  }
+    // Always ease zoom (works both while following and while free-panning!)
+    if (Math.abs(targetMapZoom - mapZoom) > 0.002) {
+      mapZoom += (targetMapZoom - mapZoom) * 0.24;
+    } else {
+      mapZoom = targetMapZoom;
+    }
 
-  if (followSelected && selectedIcao && aircraftMap.has(selectedIcao)) {
-    const vp = getVisualPos(aircraftMap.get(selectedIcao), nowMs);
-    mapLat += (vp.lat - mapLat) * 0.14;
-    mapLon += (vp.lon - mapLon) * 0.14;
-    radarLat += (vp.lat - radarLat) * 0.14;
-    radarLon += (vp.lon - radarLon) * 0.14;
-    targetMapLat = mapLat;
-    targetMapLon = mapLon;
-  } else {
-    radarLat += (cfg.lat - radarLat) * 0.16;
-    radarLon += (cfg.lon - radarLon) * 0.16;
-    if (useCameraEase && !isDragging) {
-      mapLat += (targetMapLat - mapLat) * 0.18;
-      mapLon += (targetMapLon - mapLon) * 0.18;
-      if (Math.abs(targetMapLat - mapLat) < 0.00005 && Math.abs(targetMapLon - mapLon) < 0.00005) {
-        mapLat = targetMapLat; mapLon = targetMapLon;
-        useCameraEase = false;
+    if (followSelected && selectedIcao && aircraftMap.has(selectedIcao)) {
+      const vp = getVisualPos(aircraftMap.get(selectedIcao), nowMs);
+      mapLat += (vp.lat - mapLat) * 0.14;
+      mapLon += (vp.lon - mapLon) * 0.14;
+      radarLat += (vp.lat - radarLat) * 0.14;
+      radarLon += (vp.lon - radarLon) * 0.14;
+      targetMapLat = mapLat;
+      targetMapLon = mapLon;
+    } else {
+      radarLat += (cfg.lat - radarLat) * 0.16;
+      radarLon += (cfg.lon - radarLon) * 0.16;
+      if (useCameraEase && !isDragging) {
+        mapLat += (targetMapLat - mapLat) * 0.18;
+        mapLon += (targetMapLon - mapLon) * 0.18;
+        if (Math.abs(targetMapLat - mapLat) < 0.00005 && Math.abs(targetMapLon - mapLon) < 0.00005) {
+          mapLat = targetMapLat; mapLon = targetMapLon;
+          useCameraEase = false;
+        }
       }
     }
-  }
 
-  if (viewMode === 'map') renderMap(); else renderRadar();
+    if (viewMode === 'map') renderMap(); else renderRadar();
+  }
   requestAnimationFrame(animate);
 }
 
@@ -1258,7 +1287,29 @@ function scheduleNextPoll(ms = 5000) {
   pollTimerId = setTimeout(pollAircraft, ms);
 }
 
+function capMapSize(map, maxEntries = 120) {
+  while (map.size > maxEntries) {
+    const firstKey = map.keys().next().value;
+    if (firstKey === selectedIcao) break;
+    map.delete(firstKey);
+  }
+}
+
+async function fetchWithTimeout(url, timeoutMs = 12000) {
+  const ctrl = new AbortController();
+  const id = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: ctrl.signal });
+  } finally {
+    clearTimeout(id);
+  }
+}
+
 async function pollAircraft() {
+  if (document.hidden) {
+    scheduleNextPoll(3000);
+    return;
+  }
   if (isBusyEsp32) {
     scheduleNextPoll(1500);
     return;
@@ -1272,7 +1323,7 @@ async function pollAircraft() {
       ? mapLon
       : (followSelected && selectedIcao && aircraftMap.has(selectedIcao) ? aircraftMap.get(selectedIcao).lon : cfg.lon);
     const qDist = getViewportRadiusNm();
-    const res = await fetch(`/api/aircraft?lat=${qLat.toFixed(4)}&lon=${qLon.toFixed(4)}&dist=${qDist}`);
+    const res = await fetchWithTimeout(`/api/aircraft?lat=${qLat.toFixed(4)}&lon=${qLon.toFixed(4)}&dist=${qDist}`, 12000);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     if (data.error && !data.ac?.length) throw new Error(data.error);
@@ -1326,8 +1377,14 @@ async function pollAircraft() {
     }
 
     for (const hex of Array.from(aircraftMap.keys())) {
-      if (!seen.has(hex) && hex !== selectedIcao) aircraftMap.delete(hex);
+      if (!seen.has(hex) && hex !== selectedIcao) {
+        aircraftMap.delete(hex);
+        liveTrails.delete(hex);
+      }
     }
+    capMapSize(metaCache, 120);
+    capMapSize(traceCache, 80);
+    capMapSize(photoCache, 120);
 
     document.getElementById('statusDot').classList.remove('err');
     const matchedArr = Array.from(aircraftMap.values()).filter(a => typeFilter === 'all' || a.kind === typeFilter);
@@ -1686,6 +1743,7 @@ document.getElementById('btnLayerSat').onclick = () => setLayer('sat', true);
 document.getElementById('btnCloseDetail').onclick = () => {
   selectedIcao = null; followSelected = false;
   document.getElementById('btnFollow').classList.remove('follow-on');
+  document.getElementById('btnFollow').textContent = 'Follow';
   document.getElementById('detailPanel').classList.remove('open');
   renderList();
 };
@@ -1721,6 +1779,26 @@ document.getElementById('btnSettings').onclick = () => {
   document.getElementById('settingsModal').classList.add('open');
 };
 document.getElementById('btnCancelCfg').onclick = () => document.getElementById('settingsModal').classList.remove('open');
+function formatUptime(sec) {
+  const s = Number(sec || 0);
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return (d ? `${d}d ` : '') + `${h}h ${m}m`;
+}
+document.getElementById('btnAbout').onclick = async () => {
+  document.getElementById('aboutModal').classList.add('open');
+  try {
+    const res = await fetch('/api/config');
+    const d = await res.json();
+    if (d.version) document.getElementById('aboutVer').textContent = 'v' + d.version;
+    document.getElementById('aboutChip').textContent = d.chip || 'ESP32';
+    document.getElementById('aboutWifi').textContent = `${d.ssid || d.mode || '--'} (${d.rssi || 0} dBm)`;
+    document.getElementById('aboutHeap').textContent = `${Math.round((d.heap||0)/1024)}K / ${Math.round((d.minHeap||0)/1024)}K`;
+    document.getElementById('aboutUptime').textContent = formatUptime(d.uptime);
+  } catch (e) {}
+};
+document.getElementById('btnCloseAbout').onclick = () => document.getElementById('aboutModal').classList.remove('open');
+document.getElementById('aboutModal').onclick = (e) => { if (e.target.id === 'aboutModal') e.target.classList.remove('open'); };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleNextPoll(250); });
 document.getElementById('btnAutoLoc').onclick = async (e) => {
   e.target.textContent = 'Detecting...';
   try {

@@ -12,6 +12,7 @@ static const int LED_PIN = 2;
 static const int BOOT_BTN_PIN = 0;
 static const char* AP_SSID = "ESP32-ADSB-Setup";
 static const char* MDNS_HOST = "esp32-adsb";
+static const char* FW_VERSION = "1.2.0";
 
 WebServer server(80);
 DNSServer dnsServer;
@@ -21,6 +22,16 @@ bool isApMode = false;
 String connectedSsid = "";
 String deviceIp = "192.168.4.1";
 unsigned long bootBtnDownSince = 0;
+unsigned long lastWifiCheckMs = 0;
+
+// Small in-RAM LRU cache for hexdb.io airport JSON (avoids redundant TLS handshakes)
+static const int APT_CACHE_SIZE = 24;
+struct AptCacheEntry {
+  String code;
+  String json;
+  unsigned long usedAt;
+};
+static AptCacheEntry g_aptCache[APT_CACHE_SIZE];
 
 // Saved observer & UI defaults (editable & auto-saved in UI)
 double obsLat = 51.4700;
@@ -114,6 +125,7 @@ bool streamHttpsJsonToClient(const String& url, int timeoutMs = 10000) {
         lastData = millis();
       }
     } else {
+      if (!stream->connected() && stream->available() == 0) break;
       if (millis() - lastData > (unsigned long)timeoutMs) break;
       delay(2);
     }
@@ -151,8 +163,31 @@ String fetchSmallHttpsJson(const String& url, int timeoutMs = 6000) {
   }
   http.end();
   payload.trim();
-  if (payload.length() > 0 && payload[0] == '{') return payload;
+  if (payload.length() >= 2 && payload[0] == '{' && payload[payload.length() - 1] == '}') return payload;
   return "";
+}
+
+String getCachedAirportJson(const String& iataCode) {
+  unsigned long now = millis();
+  int freeIdx = -1;
+  int oldestIdx = 0;
+  unsigned long oldestTime = ULONG_MAX;
+  for (int i = 0; i < APT_CACHE_SIZE; i++) {
+    if (g_aptCache[i].code == iataCode && g_aptCache[i].json.length() > 0) {
+      g_aptCache[i].usedAt = now;
+      return g_aptCache[i].json;
+    }
+    if (g_aptCache[i].code.length() == 0 && freeIdx < 0) freeIdx = i;
+    if (g_aptCache[i].usedAt < oldestTime) { oldestTime = g_aptCache[i].usedAt; oldestIdx = i; }
+  }
+  String raw = fetchSmallHttpsJson("https://hexdb.io/api/v1/airport/iata/" + iataCode, 3500);
+  if (raw.length() > 0 && raw.length() < 1024) {
+    int slot = (freeIdx >= 0) ? freeIdx : oldestIdx;
+    g_aptCache[slot].code = iataCode;
+    g_aptCache[slot].json = raw;
+    g_aptCache[slot].usedAt = now;
+  }
+  return raw;
 }
 
 void loadObserverConfig() {
@@ -237,8 +272,16 @@ void setupWebServer() {
     j += jsonEscape(uiFilter);
     j += "\",\"airports\":";
     j += (uiAirports ? "true" : "false");
+    j += ",\"version\":\"";
+    j += FW_VERSION;
+    j += "\",\"chip\":\"";
+    j += jsonEscape(ESP.getChipModel());
+    j += "\",\"rssi\":";
+    j += String(isApMode ? 0 : WiFi.RSSI());
     j += ",\"heap\":";
     j += String(ESP.getFreeHeap());
+    j += ",\"minHeap\":";
+    j += String(ESP.getMinFreeHeap());
     j += ",\"uptime\":";
     j += String(millis() / 1000);
     j += "}";
@@ -247,8 +290,14 @@ void setupWebServer() {
   });
 
   server.on("/api/config", HTTP_POST, []() {
-    if (server.hasArg("lat")) obsLat = server.arg("lat").toDouble();
-    if (server.hasArg("lon")) obsLon = server.arg("lon").toDouble();
+    if (server.hasArg("lat")) {
+      double v = server.arg("lat").toDouble();
+      if (!isnan(v) && v >= -90.0 && v <= 90.0) obsLat = v;
+    }
+    if (server.hasArg("lon")) {
+      double v = server.arg("lon").toDouble();
+      if (!isnan(v) && v >= -180.0 && v <= 180.0) obsLon = v;
+    }
     if (server.hasArg("radius")) {
       obsRadiusNm = server.arg("radius").toInt();
       if (obsRadiusNm < 2) obsRadiusNm = 2;
@@ -410,8 +459,8 @@ void setupWebServer() {
             String origCode = sanitizeToken(routeStr.substring(0, dash), 4);
             String destCode = sanitizeToken(routeStr.substring(dash + 1), 4);
             if (origCode.length() == 3 && destCode.length() == 3) {
-              String oJson = fetchSmallHttpsJson("https://hexdb.io/api/v1/airport/iata/" + origCode, 3500);
-              String dJson = fetchSmallHttpsJson("https://hexdb.io/api/v1/airport/iata/" + destCode, 3500);
+              String oJson = getCachedAirportJson(origCode);
+              String dJson = getCachedAirportJson(destCode);
               if (oJson.length() > 0 && dJson.length() > 0) {
                 hexRouteJson = "{\"route\":\"" + origCode + "-" + destCode + "\",\"origin\":" + oJson + ",\"destination\":" + dJson + "}";
               }
@@ -485,6 +534,8 @@ void startApMode() {
 bool tryConnectSta(const String& ssid, const String& pass) {
   Serial.printf("[adsb] Connecting to Wi-Fi '%s'...", ssid.c_str());
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.setSleep(false);
   WiFi.setHostname(MDNS_HOST);
   WiFi.begin(ssid.c_str(), pass.c_str());
 
@@ -545,6 +596,12 @@ void setup() {
 void loop() {
   if (isApMode) {
     dnsServer.processNextRequest();
+  } else if (millis() - lastWifiCheckMs > 15000) {
+    lastWifiCheckMs = millis();
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("[adsb] Wi-Fi dropped, attempting reconnect...");
+      WiFi.reconnect();
+    }
   }
   server.handleClient();
 
